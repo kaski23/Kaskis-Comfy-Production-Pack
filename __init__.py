@@ -7,7 +7,7 @@ from comfy_api_nodes.util import client
 from .async_tools import ASYNC_TOOLS_NODES_LIST
 from .id_tools import ID_TOOLS_NODES_LIST
 from .image import IMAGE_NODES_LIST
-from .loaders import LOADERS_NODES_LIST
+from .loader import LOADER_NODES_LIST
 from .string_tools import STRING_TOOLS_NODES_LIST
 from .api_adaptions import API_ADAPTIONS_NODES_LIST
 from .video import VIDEO_NODES_LIST
@@ -33,7 +33,7 @@ class KaskisComfyNodes(ComfyExtension):
             *ID_TOOLS_NODES_LIST,
             *IMAGE_NODES_LIST,
             *INPUT_CONFORM_NODES_LIST,
-            *LOADERS_NODES_LIST,
+            *LOADER_NODES_LIST,
             *STRING_TOOLS_NODES_LIST,
             *API_ADAPTIONS_NODES_LIST,
             *VIDEO_NODES_LIST,

@@ -16,3 +16,25 @@ from .video_loader import (
 
 
 LOADER_NODES_LIST = IMAGE_LOADER_NODES_LIST + VIDEO_LOADER_NODES_LIST
+
+
+class KaskiLoadersExtension(ComfyExtension):
+    async def get_node_list(self):
+        return LOADER_NODES_LIST
+
+
+async def comfy_entrypoint() -> KaskiLoadersExtension:
+    return KaskiLoadersExtension()
+
+
+__all__ = [
+    "IMAGE_LOADER_NODES_LIST",
+    "VIDEO_LOADER_NODES_LIST",
+    "LOADER_NODES_LIST",
+    "LoadImageWithFilename",
+    "LoadImageWithKaskiMetadata",
+    "LoadFrameFromVideo",
+    "LoadVideoWithFilename",
+    "LoadVideoWithKaskiMetadata",
+    "comfy_entrypoint",
+]

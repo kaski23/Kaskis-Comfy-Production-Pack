@@ -53,6 +53,20 @@ def load_image(image: str):
     return image_tensor, os.path.basename(image_path), mask
 
 
+def image_fingerprint(image: str):
+    digest = hashlib.sha256()
+    with open(folder_paths.get_annotated_filepath(image), "rb") as source:
+        for block in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def validate_image(image: str):
+    if not folder_paths.exists_annotated_filepath(image):
+        return f"Invalid image file: {image}"
+    return True
+
+
 def read_reference_images(image_path: str) -> list:
     """Read the saver's private krFI chunks, preserving order and image sizes.
 
@@ -117,20 +131,14 @@ class LoadImageWithFilename(IO.ComfyNode):
 
     @classmethod
     def fingerprint_inputs(cls, image: str):
-        digest = hashlib.sha256()
-        with open(folder_paths.get_annotated_filepath(image), "rb") as source:
-            for block in iter(lambda: source.read(1024 * 1024), b""):
-                digest.update(block)
-        return digest.hexdigest()
+        return image_fingerprint(image)
 
     @classmethod
     def validate_inputs(cls, image: str):
-        if not folder_paths.exists_annotated_filepath(image):
-            return f"Invalid image file: {image}"
-        return True
+        return validate_image(image)
 
 
-class LoadImageWithKaskiMetadata(LoadImageWithFilename):
+class LoadImageWithKaskiMetadata(IO.ComfyNode):
     @classmethod
     def define_schema(cls):
         return IO.Schema(
@@ -156,6 +164,14 @@ class LoadImageWithKaskiMetadata(LoadImageWithFilename):
         tags = read_image_metadata(image_path)
         references = read_reference_images(image_path)
         return IO.NodeOutput(*outputs, *kaski_metadata_values(tags), references)
+
+    @classmethod
+    def fingerprint_inputs(cls, image: str):
+        return image_fingerprint(image)
+
+    @classmethod
+    def validate_inputs(cls, image: str):
+        return validate_image(image)
 
 
 def load_video_frame(file: str, frame_index: int):
@@ -195,7 +211,7 @@ def load_video_frame(file: str, frame_index: int):
     raise ValueError(f"frame_index {frame_index} is out of range: {file} contains {count} decoded frames.")
 
 
-class LoadFrameFromVideo(LoadVideoWithFilename):
+class LoadFrameFromVideo(IO.ComfyNode):
     @classmethod
     def define_schema(cls):
         return IO.Schema(

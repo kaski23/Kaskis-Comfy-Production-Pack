@@ -202,9 +202,25 @@ class _IFBlock(nn.Module):
         scale: float,
     ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
 
+        height, width = x.shape[-2:]
+        scaled_height = max(1, int(height / scale))
+        scaled_width = max(1, int(width / scale))
+        scaled_size = (scaled_height, scaled_width)
+
+        # Use the actual resize ratios for both forward/backward flows.
+        # Fractional scales can round H and W by different amounts.
+        flow_scale = x.new_tensor(
+            (
+                scaled_width / width,
+                scaled_height / height,
+                scaled_width / width,
+                scaled_height / height,
+            )
+        ).view(1, 4, 1, 1)
+
         x = F.interpolate(
             x,
-            scale_factor=1.0 / scale,
+            size=scaled_size,
             mode="bilinear",
             align_corners=False,
         )
@@ -212,15 +228,24 @@ class _IFBlock(nn.Module):
         if flow is not None:
             scaled_flow = F.interpolate(
                 flow,
-                scale_factor=1.0 / scale,
+                size=scaled_size,
                 mode="bilinear",
                 align_corners=False,
-            ) / scale
+            ) * flow_scale
 
             x = torch.cat(
                 (x, scaled_flow),
                 dim=1,
             )
+
+        # The two stride-2 convolutions require a multiple-of-four grid.
+        # Pad AFTER resizing so arbitrary scales, including very small
+        # values, cannot change the block's spatial extent on the way back.
+        pad_bottom = (-scaled_height) % 4
+        pad_right = (-scaled_width) % 4
+
+        if pad_bottom or pad_right:
+            x = F.pad(x, (0, pad_right, 0, pad_bottom))
 
         features = self.convblock(
             self.conv0(x)
@@ -228,14 +253,17 @@ class _IFBlock(nn.Module):
 
         output = self.lastconv(features)
 
+        # Remove block-local padding before restoring the exact input size.
+        output = output[:, :, :scaled_height, :scaled_width]
+
         output = F.interpolate(
             output,
-            scale_factor=scale,
+            size=(height, width),
             mode="bilinear",
             align_corners=False,
         )
 
-        delta_flow = output[:, :4] * scale
+        delta_flow = output[:, :4] / flow_scale
         mask = output[:, 4:5]
         recurrent_features = output[:, 5:]
 

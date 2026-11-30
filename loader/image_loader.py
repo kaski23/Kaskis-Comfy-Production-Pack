@@ -1,8 +1,8 @@
-"""Image loaders, embedded KASKI references and exact video frame selection."""
-
 import hashlib
-import io
 import os
+
+import io
+import json
 import struct
 import zlib
 
@@ -11,60 +11,111 @@ import numpy as np
 import torch
 from PIL import Image
 
+from .video_loader import LoadVideoWithFilename, json_tag, video_file_input
+
 import folder_paths
 import nodes
-from comfy_api.latest import IO
 
-from .video_loader import (
-    LoadVideoWithFilename,
-    kaski_metadata_outputs,
-    kaski_metadata_values,
-    video_file_input,
-)
+from comfy_api.latest import IO, InputImpl
 
+
+# ---------------------------------------------------------------------------
+# Load Image with Filename
+# ---------------------------------------------------------------------------
+
+class LoadImageWithFilename(IO.ComfyNode):
+
+    @classmethod
+    def define_schema(cls):
+        input_dir = folder_paths.get_input_directory()
+
+        files = [
+            f
+            for f in os.listdir(input_dir)
+            if os.path.isfile(os.path.join(input_dir, f))
+        ]
+
+        files = folder_paths.filter_files_content_types(
+            files,
+            ["image"],
+        )
+
+        return IO.Schema(
+            node_id="LoadImageWithFilename_KASKI",
+            display_name="Load Image with Filename",
+            category="KASKI/loaders",
+            inputs=[
+                IO.Combo.Input(
+                    "image",
+                    options=sorted(files),
+                    upload=IO.UploadType.image,
+                ),
+            ],
+            outputs=[
+                IO.Image.Output(
+                    display_name="image",
+                ),
+                IO.String.Output(
+                    display_name="filename",
+                ),
+                IO.Mask.Output(
+                    display_name="mask",
+                ),
+            ],
+        )
+
+    @classmethod
+    def execute(
+        cls,
+        image: str,
+    ) -> IO.NodeOutput:
+        image_path = folder_paths.get_annotated_filepath(image)
+
+        # Delegate decoding/mask handling to ComfyUI core.
+        core_loader = nodes.LoadImage()
+
+        image_tensor, mask = core_loader.load_image(image)
+
+        if image_tensor.shape[1:3] != (64, 64) and mask.shape[-2:] == (64, 64):
+            mask = image_tensor.new_zeros(image_tensor.shape[:3])
+
+        return IO.NodeOutput(
+            image_tensor,
+            os.path.basename(image_path),
+            mask,
+        )
+
+    @classmethod
+    def fingerprint_inputs(
+        cls,
+        image: str,
+    ):
+        image_path = folder_paths.get_annotated_filepath(image)
+
+        m = hashlib.sha256()
+
+        with open(image_path, "rb") as f:
+            m.update(f.read())
+
+        return m.digest().hex()
+
+    @classmethod
+    def validate_inputs(
+        cls,
+        image: str,
+    ):
+        if not folder_paths.exists_annotated_filepath(image):
+            return f"Invalid image file: {image}"
+
+        return True
+
+
+# ---------------------------------------------------------------------------
+# KASKI PNG metadata and embedded references
+# ---------------------------------------------------------------------------
 
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 _REFERENCE_IMAGE_CHUNK = b"krFI"
-
-
-def image_file_input():
-    input_dir = folder_paths.get_input_directory()
-    files = [
-        name for name in os.listdir(input_dir)
-        if os.path.isfile(os.path.join(input_dir, name))
-    ]
-    files = folder_paths.filter_files_content_types(files, ["image"])
-    return IO.Combo.Input("image", options=sorted(files), upload=IO.UploadType.image)
-
-
-def image_outputs():
-    return [
-        IO.Image.Output(display_name="image"),
-        IO.String.Output(display_name="filename"),
-        IO.Mask.Output(display_name="mask"),
-    ]
-
-
-def load_image(image: str):
-    image_path = folder_paths.get_annotated_filepath(image)
-    image_tensor, mask = nodes.LoadImage().load_image(image)
-    if image_tensor.shape[1:3] != (64, 64) and mask.shape[-2:] == (64, 64):
-        mask = image_tensor.new_zeros(image_tensor.shape[:3])
-    return image_tensor, os.path.basename(image_path), mask
-
-
-def image_fingerprint(image: str):
-    digest = hashlib.sha256()
-    with open(folder_paths.get_annotated_filepath(image), "rb") as source:
-        for block in iter(lambda: source.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
-
-
-def validate_image(image: str):
-    if not folder_paths.exists_annotated_filepath(image):
-        return f"Invalid image file: {image}"
-    return True
 
 
 def read_reference_images(image_path: str) -> list:
@@ -106,73 +157,72 @@ def read_reference_images(image_path: str) -> list:
                 return references
 
 
-def read_image_metadata(image_path: str) -> dict:
-    with Image.open(image_path) as image:
-        if image.format == "PNG":
-            # Pillow's text property also reads tEXt/iTXt/zTXt after IDAT.
-            return dict(image.text)
-        return {key: value for key, value in image.info.items() if isinstance(value, str)}
-
-
-class LoadImageWithFilename(IO.ComfyNode):
-    @classmethod
-    def define_schema(cls):
-        return IO.Schema(
-            node_id="LoadImageWithFilename_KASKI",
-            display_name="Load Image with Filename",
-            category="KASKI/loaders",
-            inputs=[image_file_input()],
-            outputs=image_outputs(),
-        )
-
-    @classmethod
-    def execute(cls, image: str) -> IO.NodeOutput:
-        return IO.NodeOutput(*load_image(image))
-
-    @classmethod
-    def fingerprint_inputs(cls, image: str):
-        return image_fingerprint(image)
-
-    @classmethod
-    def validate_inputs(cls, image: str):
-        return validate_image(image)
-
-
 class LoadImageWithKaskiMetadata(IO.ComfyNode):
     @classmethod
     def define_schema(cls):
-        return IO.Schema(
-            node_id="LoadImageWithKaskiMetadata_KASKI",
-            display_name="Load Image with KASKI Metadata",
-            category="KASKI/loaders",
-            inputs=[image_file_input()],
-            outputs=[
-                *image_outputs(),
-                *kaski_metadata_outputs(),
-                IO.Image.Output(
-                    display_name="reference_images",
-                    is_output_list=True,
-                    tooltip="Embedded krFI references in saved order; separate batches for different sizes. Empty list if absent.",
-                ),
-            ],
-        )
+        # A fresh schema; no inheritance or shared ComfyUI class caches.
+        schema = LoadImageWithFilename.define_schema()
+        schema.node_id = "LoadImageWithKaskiMetadata_KASKI"
+        schema.display_name = "Load Image with KASKI Metadata"
+        schema.outputs += [
+            IO.String.Output(display_name="user_prompt"),
+            IO.String.Output(
+                display_name="reference_files_json",
+                tooltip="Saved reference filenames as a JSON array; [] if absent.",
+            ),
+            IO.String.Output(display_name="model_name"),
+            IO.Int.Output(display_name="seed", tooltip="-1 if no valid seed was saved."),
+            IO.String.Output(display_name="workflow_json"),
+            IO.String.Output(display_name="workflow_prompt_json"),
+            IO.String.Output(display_name="metadata_json"),
+            IO.Image.Output(
+                display_name="reference_images",
+                is_output_list=True,
+                tooltip="Embedded krFI references in saved order, each as a separate batch. Empty list if absent.",
+            ),
+        ]
+        return schema
 
     @classmethod
     def execute(cls, image: str) -> IO.NodeOutput:
         image_path = folder_paths.get_annotated_filepath(image)
-        outputs = load_image(image)
-        tags = read_image_metadata(image_path)
-        references = read_reference_images(image_path)
-        return IO.NodeOutput(*outputs, *kaski_metadata_values(tags), references)
+        outputs = LoadImageWithFilename.execute(image).result
+
+        with Image.open(image_path) as source:
+            if source.format == "PNG":
+                tags = dict(source.text)
+            else:
+                tags = {key: value for key, value in source.info.items() if isinstance(value, str)}
+
+        try:
+            seed = int(tags.get("seed", "-1"), 10)
+        except ValueError:
+            seed = -1
+
+        return IO.NodeOutput(
+            *outputs,
+            tags.get("user_prompt", ""),
+            json_tag(tags, "reference_files", []),
+            tags.get("model_name", ""),
+            seed,
+            json_tag(tags, "workflow", {}),
+            json_tag(tags, "prompt", {}),
+            json.dumps(tags, ensure_ascii=False),
+            read_reference_images(image_path),
+        )
 
     @classmethod
     def fingerprint_inputs(cls, image: str):
-        return image_fingerprint(image)
+        return LoadImageWithFilename.fingerprint_inputs(image)
 
     @classmethod
     def validate_inputs(cls, image: str):
-        return validate_image(image)
+        return LoadImageWithFilename.validate_inputs(image)
 
+
+# ---------------------------------------------------------------------------
+# Load Frame from Video
+# ---------------------------------------------------------------------------
 
 def load_video_frame(file: str, frame_index: int):
     """Decode in display order up to one exact, zero-based frame index.
@@ -223,7 +273,11 @@ class LoadFrameFromVideo(IO.ComfyNode):
                 IO.Int.Input("frame_index", default=0, min=0, max=2147483647,
                              tooltip="Zero-based index in display order: 0 = first frame."),
             ],
-            outputs=image_outputs(),
+            outputs=[
+                IO.Image.Output(display_name="image"),
+                IO.String.Output(display_name="filename"),
+                IO.Mask.Output(display_name="mask"),
+            ],
         )
 
     @classmethod
@@ -243,6 +297,10 @@ class LoadFrameFromVideo(IO.ComfyNode):
             return "frame_index must be a non-negative integer (0 = first frame)."
         return True
 
+
+# ---------------------------------------------------------------------------
+# V3 registration
+# ---------------------------------------------------------------------------
 
 IMAGE_LOADER_NODES_LIST = [
     LoadImageWithFilename,
